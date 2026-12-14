@@ -6,21 +6,21 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <string>
 #include <thread>
 #include <vector>
 
-#include "gtest/gtest.h"
 #include "absl/status/status.h"
 #include "absl/strings/str_cat.h"
 #include "absl/synchronization/mutex.h"
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
 #include "absl/types/span.h"
+#include "gtest/gtest.h"
 
 namespace {
 
@@ -185,12 +185,15 @@ class MockBlockDevice : public BlockDevice {
 
     // Simulate torn read logic
     // Just copy data directly for now
-    memcpy(buf, data_.data() + offset, count);
+    absl::Span<const uint8_t> src =
+        absl::MakeConstSpan(data_).subspan(offset, count);
+    absl::Span<uint8_t> dst(static_cast<uint8_t*>(buf), count);
+    std::copy(src.begin(), src.end(), dst.begin());
 
     // Perform simulated corruptions if requested
     if (corrupt_next_read_) {
       corrupt_next_read_ = false;
-      static_cast<uint8_t*>(buf)[0] ^= 0xFF;  // Corrupt first byte
+      dst[0] ^= 0xFF;  // Corrupt first byte
     }
 
     return absl::OkStatus();
@@ -207,7 +210,9 @@ class MockBlockDevice : public BlockDevice {
       return absl::OkStatus();
     }
 
-    memcpy(data_.data() + offset, buf, count);
+    absl::Span<const uint8_t> src(static_cast<const uint8_t*>(buf), count);
+    absl::Span<uint8_t> dst = absl::MakeSpan(data_).subspan(offset, count);
+    std::copy(src.begin(), src.end(), dst.begin());
 
     // If we want a torn write, we corrupt half the write right after doing it
     if (torn_next_write_) {
@@ -231,10 +236,11 @@ class MockBlockDevice : public BlockDevice {
       return absl::OkStatus();
     }
 
+    absl::Span<uint8_t> range = absl::MakeSpan(data_).subspan(offset, count);
     if (discard_writes_zeroes_) {
-      memset(data_.data() + offset, 0, count);
+      std::fill(range.begin(), range.end(), 0);
     } else {
-      memset(data_.data() + offset, 0xAA, count);
+      std::fill(range.begin(), range.end(), 0xAA);
     }
     return absl::OkStatus();
   }
@@ -250,12 +256,15 @@ class MockBlockDevice : public BlockDevice {
 
   void FillWithValidFormatGarbage(uint64_t block_size) {
     absl::MutexLock lock(mu_);
+    absl::Span<uint8_t> all_data = absl::MakeSpan(data_);
     for (size_t offset = 0; offset < data_.size(); offset += block_size) {
-      uint64_t* ptr = reinterpret_cast<uint64_t*>(data_.data() + offset);
+      absl::Span<uint8_t> block = all_data.subspan(offset, block_size);
+      absl::Span<uint64_t> words = absl::MakeSpan(
+          reinterpret_cast<uint64_t*>(block.data()), block.size() / 8);
       uint64_t block_idx = offset / block_size;
-      ptr[0] = 1337 + block_idx;
-      ptr[1] = block_idx;
-      ptr[2] = 1;
+      words[0] = 1337 + block_idx;
+      words[1] = block_idx;
+      words[2] = 1;
     }
   }
 

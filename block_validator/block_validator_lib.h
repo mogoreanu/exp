@@ -99,12 +99,13 @@ class BlockShard {
 
   // Retrieves the start_time, end_time, and overwritten_time for a given valid
   // sequence. Returns true if the sequence is valid, false otherwise.
-  // `start_time`: The start logical time of the write/trim
-  // `end_time`: The end logical time of the write/trim
-  // `overwritten_time`: The overwrite time, i.e., the logical time when the
-  // *first* write to this block completed. If `overwritten_time` >
-  // `start_time`, it means sequence 0 was not fully overwritten when our read
-  // started.
+  // `start_time`: The start logical time of the write/trim.
+  // `end_time`: The end logical time of the write/trim (UINT64_MAX if in-flight
+  //   or on the fast path).
+  // `overwritten_time`: The logical time when a subsequent non-overlapping
+  //   write definitively overwrote this sequence (UINT64_MAX if not yet
+  //   overwritten). For sequence 0, this is when the first write to the block
+  //   completed.
   bool GetSeqTimes(uint64_t local_idx, uint64_t seq, uint64_t& start_time,
                    uint64_t& end_time, uint64_t& overwritten_time);
 

@@ -11,7 +11,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
-#include <cstring>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -188,22 +187,22 @@ bool BlockShard::GetSeqTimes(uint64_t local_idx, uint64_t seq,
 void GenerateBlockData(absl::Span<uint8_t> buffer, uint64_t seq,
                        uint64_t block_idx, uint64_t write_start_block,
                        uint64_t write_num_blocks) {
-  uint64_t* ptr = reinterpret_cast<uint64_t*>(buffer.data());
-  size_t num_words = buffer.size() / 8;
-  ptr[0] = seq;
-  ptr[1] = block_idx;
-  ptr[2] = write_start_block;
-  ptr[3] = write_num_blocks;
-  for (size_t i = 4; i < num_words; ++i) {
-    ptr[i] = seq ^ block_idx ^ write_start_block ^ write_num_blocks ^ i;
+  absl::Span<uint64_t> words = absl::MakeSpan(
+      reinterpret_cast<uint64_t*>(buffer.data()), buffer.size() / 8);
+  words[0] = seq;
+  words[1] = block_idx;
+  words[2] = write_start_block;
+  words[3] = write_num_blocks;
+  for (size_t i = 4; i < words.size(); ++i) {
+    words[i] = seq ^ block_idx ^ write_start_block ^ write_num_blocks ^ i;
   }
 }
 
 bool VerifyBlockData(absl::Span<const uint8_t> buffer, uint64_t block_idx,
                      uint64_t& out_seq, uint64_t& out_write_start_block,
                      uint64_t& out_write_num_blocks) {
-  const uint64_t* ptr = reinterpret_cast<const uint64_t*>(buffer.data());
-  size_t num_words = buffer.size() / 8;
+  absl::Span<const uint64_t> words = absl::MakeConstSpan(
+      reinterpret_cast<const uint64_t*>(buffer.data()), buffer.size() / 8);
 
   // The first 4 words contain the metadata payload:
   // Word 0: The sequence number. 0 means uninitialized/trimmed block.
@@ -211,22 +210,22 @@ bool VerifyBlockData(absl::Span<const uint8_t> buffer, uint64_t block_idx,
   // Word 2: The starting block index of the write operation that generated this
   // block. Word 3: The total number of blocks in the write operation that
   // generated this block.
-  uint64_t seq = ptr[0];
+  uint64_t seq = words[0];
   out_seq = seq;
-  out_write_start_block = ptr[2];
-  out_write_num_blocks = ptr[3];
+  out_write_start_block = words[2];
+  out_write_num_blocks = words[3];
 
   if (seq == 0) {
-    for (size_t i = 1; i < num_words; ++i) {
-      if (ptr[i] != 0) return false;
+    for (size_t i = 1; i < words.size(); ++i) {
+      if (words[i] != 0) return false;
     }
     return true;
   }
 
-  if (ptr[1] != block_idx) return false;
+  if (words[1] != block_idx) return false;
 
-  for (size_t i = 4; i < num_words; ++i) {
-    if (ptr[i] !=
+  for (size_t i = 4; i < words.size(); ++i) {
+    if (words[i] !=
         (seq ^ block_idx ^ out_write_start_block ^ out_write_num_blocks ^ i))
       return false;
   }
@@ -343,7 +342,8 @@ absl::Status ValidatorContext::InitDevice() {
   if (ret != 0) {
     return absl::ErrnoToStatus(ret, "posix_memalign failed");
   }
-  memset(ptr, 0, chunk_size);
+  absl::Span<uint8_t> chunk(static_cast<uint8_t*>(ptr), chunk_size);
+  std::fill(chunk.begin(), chunk.end(), 0);
 
   for (off_t offset = 0; offset < static_cast<off_t>(options_.region_size);
        offset += chunk_size) {
@@ -546,11 +546,11 @@ void ValidatorContext::IssueWrite(int thread_id, absl::BitGen& bitgen,
     if (posix_memalign(&ptr, 4096, size) != 0) {
       LOG(FATAL) << "posix_memalign failed";
     }
+    absl::Span<uint8_t> buf(static_cast<uint8_t*>(ptr), size);
     for (uint64_t i = 0; i < num_blocks; ++i) {
       GenerateBlockData(
-          absl::MakeSpan(static_cast<uint8_t*>(ptr) + i * options_.block_size,
-                         options_.block_size),
-          seq, start_block + i, start_block, num_blocks);
+          buf.subspan(i * options_.block_size, options_.block_size), seq,
+          start_block + i, start_block, num_blocks);
     }
 
     absl::Status status = device_->Pwrite(ptr, size, offset);
@@ -604,15 +604,16 @@ void ValidatorContext::DoReadAndValidate(int thread_id, uint64_t start_block,
     LOG(FATAL) << "Pread failed: " << status;
   }
 
+  absl::Span<const uint8_t> buf(static_cast<const uint8_t*>(ptr), size);
   for (uint64_t i = 0; i < num_blocks; ++i) {
     uint64_t block_idx = start_block + i;
     uint64_t read_seq = 0;
     uint64_t write_start_block = 0;
     uint64_t write_num_blocks = 0;
-    bool valid_format = VerifyBlockData(
-        absl::MakeSpan(static_cast<uint8_t*>(ptr) + i * options_.block_size,
-                       options_.block_size),
-        block_idx, read_seq, write_start_block, write_num_blocks);
+    absl::Span<const uint8_t> block_span =
+        buf.subspan(i * options_.block_size, options_.block_size);
+    bool valid_format = VerifyBlockData(block_span, block_idx, read_seq,
+                                        write_start_block, write_num_blocks);
 
     uint64_t shard_idx = block_idx & shard_mask_;
     uint64_t local_idx = block_idx >> shard_shift_;
@@ -648,11 +649,13 @@ void ValidatorContext::DoReadAndValidate(int thread_id, uint64_t start_block,
                           "the flag.";
           }
         }
-        const uint64_t* ptr_err = reinterpret_cast<const uint64_t*>(
-            static_cast<const uint8_t*>(ptr) + i * options_.block_size);
+        absl::Span<const uint64_t> err_words = absl::MakeConstSpan(
+            reinterpret_cast<const uint64_t*>(block_span.data()),
+            block_span.size() / 8);
         LOG(ERROR) << "Corruption detected: invalid block format at block_idx "
-                   << block_idx << " data=" << ptr_err[0] << "," << ptr_err[1]
-                   << "," << ptr_err[2] << "," << ptr_err[3];
+                   << block_idx << " data=" << err_words[0] << ","
+                   << err_words[1] << "," << err_words[2] << ","
+                   << err_words[3];
         shards_[shard_idx]->PrintActionLog(local_idx, read_wall_start_time);
         validation_failed_.store(true, std::memory_order_relaxed);
         continue;

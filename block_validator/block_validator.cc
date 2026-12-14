@@ -13,13 +13,13 @@
 #include <memory>
 #include <string>
 
-#include "block_validator/block_validator_lib.h"
-#include "strings/human_readable.h"
 #include "absl/flags/flag.h"
 #include "absl/flags/parse.h"
 #include "absl/log/log.h"
 #include "absl/status/status.h"
 #include "absl/synchronization/mutex.h"
+#include "block_validator/block_validator_lib.h"
+#include "strings/human_readable.h"
 
 ABSL_FLAG(std::string, target_file, "", "Target block device or file");
 ABSL_FLAG(std::string, region_offset, "0",
