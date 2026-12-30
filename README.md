@@ -54,12 +54,33 @@ is the usual way to see Abseil `INFO` logs.
 GitHub Actions (`.github/workflows/ci.yml`) runs `bazel build //...` and
 `bazel test //... --test_tag_filters=-benchmark` on every push and pull request.
 
+## Documentation Index
+
+Each package and major component has dedicated Markdown documentation (including architecture, API/CLI reference, caveats, and a component-specific TODO list) so both humans and AI tools can discover libraries and executables without scanning every source file first:
+
+| Component | Type | Bazel Target(s) | Key Classes / Functions | Documentation |
+| :--- | :--- | :--- | :--- | :--- |
+| **`block_validator`** | Library + CLI binary | `//block_validator:block_validator_lib`, `//block_validator:block_validator` | `BlockShard`, `BlockDevice`, `ValidatorOptions`, `RunValidator`, `PosixBlockDevice`, `PosixFileDevice` | [`block_validator/README.md`](block_validator/README.md) |
+| **`token_bucket`** | Libraries + Demo binary | `//token_bucket:simple_token_bucket`, `:rate_token_bucket`, `:burst_token_bucket`, `:token_bucket_demo` | `SimpleTokenBucket`, `RateTokenBucket`, `BurstTokenBucket` | [`token_bucket/README.md`](token_bucket/README.md) |
+| **`MultiTokenBucket`** | Library | `//token_bucket:multi_token_bucket` | `MultiTokenBucket` (head-of-line-free future-borrowing limiter) | [`token_bucket/multi_token_bucket.md`](token_bucket/multi_token_bucket.md) |
+| **`stat` & `stat_utils`** | Package overview + Utility library | `//stat:stat_utils` | `PositiveModulo`, `FastModulo`, `IsPowerOfTwo` | [`stat/README.md`](stat/README.md) |
+| **`ApproxCounter`** | Header-only library | `//stat:approx_counter` | `ApproxCounter` (thread-compatible sliding-window rate counter) | [`stat/approx_counter.md`](stat/approx_counter.md) |
+| **`ThroughputCounter`** | Header-only library | `//stat:throughput_counter` | `ThroughputCounter` (lock-free smearing throughput counter) | [`stat/throughput_counter.md`](stat/throughput_counter.md) |
+| **`perf` (`bits`, `cycle_clock_utils`)** | Package overview + Utility libraries + Helper binary | `//perf:bits`, `//perf:bits_bin`, `//perf:cycle_clock_utils` | `Fls64`, `Fls64Bsr`, `Histogram`, `Histogram32`, `Histogram64`, `CycleClockUtils` | [`perf/README.md`](perf/README.md) |
+| **`tightloop`** | Library + CLI binary | `//perf:tightloop_lib`, `//perf:tightloop` | `RunLoop`, `SetupEnvironment`, `PrintHistogram`, `ConsoleTable` | [`perf/tightloop.md`](perf/tightloop.md) |
+| **`TimeHistogram`** | Library | `//perf:time_histogram` | `TimeHistogram`, `TimeHistogramSpan`, `TimeHistogramScopeSpan` | [`perf/time_histogram.md`](perf/time_histogram.md) |
+| **`strings`** | Library | `//strings:human_readable` | `strings::HumanReadableNumBytes` (`ToInt64`, `ToString`) | [`strings/README.md`](strings/README.md) |
+| **`test`** | Test sandbox | `//test:tuple_unwrapping_test` | Variadic tuple-unwrapping experiment | [`test/README.md`](test/README.md) |
+| **`:my_hello`** | Starter binary | `//:my_hello` | Abseil flags, logging, `Status`, and `Time` smoke test (`my_hello.cc`) | See below |
+
 ## Packages
 
 ### `:my_hello`
 
-Abseil flags, logging, `Status`, and time sandbox. First binary to change when
-learning the repo conventions.
+Abseil flags, logging, `Status`, and time sandbox (`my_hello.cc`). First binary
+to change when learning the repo conventions (`absl::ParseCommandLine`,
+`absl::InitializeLog`, `ABSL_FLAG`, `LOG`, `absl::StrJoin`, `absl::Now`,
+`absl::Status`).
 
 ```bash
 bazel run :my_hello
@@ -187,3 +208,12 @@ Debug launch configs in `.vscode/launch.json`:
 
 Use **Run and Debug** with one of those configs, or `bazel build -c dbg <target>`
 and point GDB at `bazel-bin/...`.
+
+## TODO / Future Improvements (Repository-Wide)
+
+- [ ] **Remove or complete stale `CMakeLists.txt`**: Root `CMakeLists.txt` references `stat` and `token_bucket` subdirectories that have no `CMakeLists.txt` files; Bazel (Bzlmod) is the only working build system.
+- [ ] **Standardize namespaces across packages**: `perf/`, `stat/`, and `token_bucket/` use `namespace mogo`, while `block_validator/` uses the global namespace and `strings/` uses `namespace strings`.
+- [ ] **Update `MODULE.bazel` Abseil dependency**: Investigate and resolve the `abseil-cpp` 20260526 compatibility issue noted in `MODULE.bazel` (likely related to `perf/cycle_clock_utils.h` depending on `absl/base/internal/cycleclock.h`).
+- [ ] **Clean up Bazel visibility and unused dependencies**: Audit `visibility = ["//visibility:public"]` on reusable libraries (`token_bucket/*`, `stat:stat_utils`) and prune unused Abseil deps in `BUILD.bazel` files.
+- [ ] **Fix `.vscode/file_to_target_map.sh`**: Expand auto-detection beyond `stat/throughput_counter_*` to cover `block_validator/`, `perf/`, `token_bucket/`, and `strings/`.
+- [ ] **Keep component documentation in sync**: Each package/component doc linked in the [Documentation Index](#documentation-index) ends with a prioritized TODO list covering bugs, missing tests, and planned enhancements.
