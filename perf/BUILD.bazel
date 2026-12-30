@@ -123,6 +123,7 @@ cc_test(
     deps = [
         ":time_histogram",
         "@abseil-cpp//absl/log",
+        "@abseil-cpp//absl/random",
         "@google_benchmark//:benchmark_main",
         "@googletest//:gtest",
         "@googletest//:gtest_main",

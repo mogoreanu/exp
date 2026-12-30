@@ -18,17 +18,20 @@ Recorded benchmark overhead (`time_histogram_benchmarks.cc`): **~23.2 ns** per f
 
 ## Bucket Layout & Math
 
-`TimeHistogram` stores 65 atomic counters (`std::atomic<int64_t> buckets_[65]`):
+`TimeHistogram` stores 64 atomic counters (`std::atomic<int64_t> buckets_[64]`):
 - Constructor accepts either `(absl::Duration min, absl::Duration step1)` or `(int64_t cycles_min, int64_t cycles_step1)`.
 - Computes `cycles_shift_ = internal::Fls64(cycles_step1)` (where `internal::Fls64(x) = 64 - absl::countl_zero(x)`). Note that `step1` is rounded **up** to the next power of two: e.g., `step1 = 500` → `cycles_shift_ = 9` → first bucket width is $2^9 = 512$.
-- `GetBucketNumber(elapsed_cycles)` evaluates `internal::Fls64((elapsed_cycles - cycles_min_) >> cycles_shift_)`:
+- Precomputes `neg_two_min_ = -2ULL * cycles_min_` and `mask_ = (1ULL << (cycles_shift_ + 1)) - 1`.
+- **Branchless `GetBucketNumber(int64_t elapsed_cycles)`**: Evaluates `u = (2 * uint64_t(elapsed_cycles) + neg_two_min_) | mask_` and returns `__builtin_clzll(u) ^ 63` — compiling to 3 instructions (`leaq`, `orq`, `bsrq`) with **zero branches, zero `cmov`, and zero variable shifts**:
 
-| Bucket Index | Elapsed Cycle Range |
-| :--- | :--- |
-| `buckets_[64]` | `elapsed < cycles_min_` (underflow / negative deltas) |
-| `buckets_[0]` | `[cycles_min_, cycles_min_ + 2^cycles_shift_)` |
-| `buckets_[1]` | `[cycles_min_ + 2^cycles_shift_, cycles_min_ + 2^(cycles_shift_ + 1))` |
-| `buckets_[k]` (`k >= 1`) | `[cycles_min_ + 2^(cycles_shift_ + k - 1), cycles_min_ + 2^(cycles_shift_ + k))` |
+| Raw Bucket (`GetBucketNumber`) | Logical Index (`buckets(index)`) | Elapsed Cycle Range |
+| :--- | :--- | :--- |
+| `63` (`kUnderflowBucket`) | `64` (`kLogicalUnderflowIndex`) | `elapsed < cycles_min_` (underflow / negative deltas) |
+| `cycles_shift_` | `0` | `[cycles_min_, cycles_min_ + 2^cycles_shift_)` |
+| `cycles_shift_ + 1` | `1` | `[cycles_min_ + 2^cycles_shift_, cycles_min_ + 2^(cycles_shift_ + 1))` |
+| `cycles_shift_ + k` (`k >= 1`) | `k` | `[cycles_min_ + 2^(cycles_shift_ + k - 1), cycles_min_ + 2^(cycles_shift_ + k))` |
+
+*(Covers non-negative cycle deltas up to $2^{62}$, ~48 years at 3 GHz.)*
 
 ---
 
@@ -55,8 +58,11 @@ class TimeHistogram {
   // `total_cycles / total_samples`.
   void AddSamples(int64_t total_samples, int64_t total_cycles);
 
-  // Raw bucket accessor (index 0..63 normal buckets, 64 = < cycles_min_).
+  // Logical bucket accessor (index 0.. for normal buckets, 64 = < cycles_min_).
   int64_t buckets(int index) const;
+
+  // Branchless raw bucket index computation (3 instructions: leaq, orq, bsrq).
+  int GetBucketNumber(int64_t elapsed_cycles) const;
 
   // Formats cumulative %, bucket %, count, and range for all active buckets.
   std::string ToHumanString(bool cycles = false) const;
@@ -108,11 +114,9 @@ bazel test -c opt --test_output=streamed //perf:time_histogram_benchmarks
 ## TODO / Future Improvements
 
 ### Bugs & Safety
-- [ ] **Fix `ToHumanString(true)` printing microseconds instead of cycles for `< min` bucket** (`time_histogram.cc:60`): When `cycles == true`, the underflow line prints `ccu.CyclesToUsec(cycles_min_) << " cyc\n"` instead of `cycles_min_ << " cyc\n"`.
 - [ ] **Make `TimeHistogramScopeSpan` non-copyable and non-movable (or properly movable)**: Currently the compiler-generated copy constructor allows accidental copying, which would record the same span twice on destruction. Similarly, guard `TimeHistogramSpan::End()` against double-calling (or make it move-only and clear `hist_ = nullptr` after `End()`).
 - [ ] **Guard `AddSamples(total_samples, total_cycles)` against `total_samples <= 0`** (currently divides by zero if `total_samples == 0`).
-- [ ] **Validate constructor arguments (`step1 > 0` / `cycles_step1 >= 0`)**: Passing a negative `cycles_step1` yields `cycles_shift_ = 64`, causing shift-by-64 UB in `GetBucketNumber` and `GetElapsedRangeLow`/`High`. Also guard shift overflow in `GetElapsedRangeLow`/`High` for high bucket indices.
-- [ ] **Avoid unsigned loop fragility in `ToHumanString()`**: `first_nonzero_bucket` currently scans up to index `65` (including `less_min_bucket = 64`) instead of scanning `0..63` explicitly.
+- [ ] **Guard shift overflow in `GetElapsedRangeLow`/`High` for very large `cycles_shift_`** (if `cycles_step1` is huge).
 
 ### Features, API & Testing
 - [ ] **Add `Reset()`, `TotalCount()`, `Merge(const TimeHistogram&)`, and percentile queries (p50/p90/p99/p99.9)**: Essential for periodic metrics export and aggregating per-thread histograms.
@@ -120,8 +124,4 @@ bazel test -c opt --test_output=streamed //perf:time_histogram_benchmarks
   - Use `absl::Duration` (or auto-scaled `ns`/`us`/`ms`) when `cycles == false` so sub-microsecond buckets don't round to `0 us - 0 us`.
   - Print decimal percentages (e.g. `99.9%`) instead of truncating integer percentages.
 - [ ] **Reuse `mogo::Fls64` from `perf/bits.h`** instead of defining a duplicate `mogo::internal::Fls64` in `time_histogram.h` (or share a single `bits` helper).
-- [ ] **Expand `time_histogram_test.cc`**: Currently has a single `TEST(StringTest, Test1)` covering `AddSample` and `ToHumanString(false)` only. Add tests for:
-  - `NewExplicitSpan`, `NewScopeSpan`, `End(total_samples)`, and `AddSamples`.
-  - `absl::Duration` constructor and `ToHumanString(/*cycles=*/true)`.
-  - Multi-threaded concurrent updates (`AddSample` + `ToHumanString`).
-  - Boundary samples (`cycles_min_ - 1`, `cycles_min_`, `cycles_min_ + 2^shift`).
+- [ ] **Add multi-threaded concurrency tests and `absl::Duration` constructor tests** to `time_histogram_test.cc`.
