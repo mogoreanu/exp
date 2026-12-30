@@ -192,5 +192,48 @@ TEST(TestHistogram32, ShiftValue) {
   VALIDATE_POS(h, 1128, 6);
 }
 
+TEST(TestHistogram64, ZeroValue) {
+  Histogram64 h(/*min=*/0, /*shift=*/0);
+
+  VALIDATE_POS(h, -10, 0);
+  VALIDATE_POS(h, -1, 0);
+  VALIDATE_POS(h, 0, 1);
+  VALIDATE_POS(h, 1, 2);
+  VALIDATE_POS(h, 2, 3);
+  VALIDATE_POS(h, 3, 3);
+  VALIDATE_POS(h, 4, 4);
+  VALIDATE_POS(h, 7, 4);
+  VALIDATE_POS(h, 8, 5);
+  VALIDATE_POS(h, (1ULL << 61), 63);
+  VALIDATE_POS(h, (1ULL << 62) - 1, 63);
+}
+
+TEST(TestHistogram64, MinAndShiftValue) {
+  Histogram64 h(/*min=*/1000, /*shift=*/3);
+
+  ASSERT_EQ(h.range_max_pos(0), 1000ULL);
+  ASSERT_EQ(h.range_min_pos(1), 1000ULL);
+  ASSERT_EQ(h.range_max_pos(1), 1008ULL);
+  ASSERT_EQ(h.range_min_pos(2), 1008ULL);
+  ASSERT_EQ(h.range_max_pos(2), 1016ULL);
+  ASSERT_EQ(h.range_min_pos(3), 1016ULL);
+  ASSERT_EQ(h.range_max_pos(3), 1032ULL);
+
+  VALIDATE_POS(h, -10, 0);
+  VALIDATE_POS(h, 500, 0);
+  VALIDATE_POS(h, 999, 0);
+  VALIDATE_POS(h, 1000, 1);
+  VALIDATE_POS(h, 1007, 1);
+  VALIDATE_POS(h, 1008, 2);
+  VALIDATE_POS(h, 1015, 2);
+  VALIDATE_POS(h, 1016, 3);
+  VALIDATE_POS(h, 1031, 3);
+  VALIDATE_POS(h, 1032, 4);
+  VALIDATE_POS(h, 1063, 4);
+  VALIDATE_POS(h, 1064, 5);
+  VALIDATE_POS(h, 1000ULL + (1ULL << 61), 60);
+  EXPECT_EQ(h.total(), 1ULL);
+}
+
 }  // namespace
 }  // namespace mogo

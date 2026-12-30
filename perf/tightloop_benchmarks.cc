@@ -1,6 +1,7 @@
 #include <bitset>
 #include <cstdint>
 #include <ostream>
+#include <vector>
 
 #include "absl/log/log.h"
 #include "absl/random/random.h"
@@ -82,5 +83,42 @@ void BM_Histogram32GetBucket012(benchmark::State& state) {
   VLOG(2) << sum;
 }
 BENCHMARK(BM_Histogram32GetBucket012);
+
+void BM_Histogram64GetBucket0(benchmark::State& state) {
+  Histogram64 h(/*min=*/100, /*shift=*/3);
+  uint64_t x = 36;
+  uint64_t sum = 0;
+  for (auto s : state) {
+    benchmark::DoNotOptimize(x);
+    sum += h.GetBucket(x);
+  }
+  VLOG(2) << sum;
+}
+BENCHMARK(BM_Histogram64GetBucket0);
+
+void BM_Histogram64AddJitter(benchmark::State& state) {
+  constexpr size_t kNumSamples = 1 << 12;
+  std::vector<uint64_t> samples(kNumSamples);
+  absl::InsecureBitGen gen;
+  for (size_t i = 0; i < kNumSamples; ++i) {
+    uint32_t r = absl::Uniform<uint32_t>(gen);
+    int kind = r & 7;
+    if (kind < 3) {
+      samples[i] = 10 + ((r >> 3) & 3);  // In [min, min + 2^shift)
+    } else if (kind < 5) {
+      samples[i] = (r >> 3) % 10;        // < min
+    } else {
+      samples[i] = 14 + ((r >> 3) & 63); // >= min + 2^shift
+    }
+  }
+  Histogram64 h(/*min=*/10, /*shift=*/2);
+  size_t idx = 0;
+  for (auto s : state) {
+    h.Add(samples[idx]);
+    idx = (idx + 1) & (kNumSamples - 1);
+  }
+  benchmark::DoNotOptimize(h);
+}
+BENCHMARK(BM_Histogram64AddJitter);
 
 }  // namespace mogo
